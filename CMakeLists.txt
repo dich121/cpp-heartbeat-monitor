@@ -12,6 +12,7 @@ find_package(Threads REQUIRED)
 
 add_library(hb_core STATIC
   src/monitor.cpp
+  src/thread_pool.cpp
   src/http.cpp
   src/api.cpp
 )
@@ -33,6 +34,7 @@ if(HB_BUILD_TESTS)
   find_package(GTest REQUIRED)
   add_executable(hb_tests
     tests/test_monitor.cpp
+    tests/test_thread_pool.cpp
     tests/test_http.cpp
     tests/test_api.cpp
     tests/test_server.cpp

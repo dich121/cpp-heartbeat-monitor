@@ -1,6 +1,7 @@
 #include "heartbeat/api.hpp"
 #include "heartbeat/http.hpp"
 #include "heartbeat/monitor.hpp"
+#include "heartbeat/thread_pool.hpp"
 
 #include <chrono>
 #include <csignal>
@@ -56,7 +57,15 @@ int main(int argc, char** argv) {
   std::signal(SIGPIPE, SIG_IGN);
 
   try {
+    heartbeat::ThreadPool timeout_pool(4);
     heartbeat::Monitor monitor;
+    monitor.set_timeout_handler([&timeout_pool](const std::string& id) {
+      try {
+        timeout_pool.submit([id] { std::cout << "[timeout] " << id << std::endl; });
+      } catch (const std::exception&) {
+        // The pool is shutting down; state changes have already been committed.
+      }
+    });
     monitor.start();
 
     heartbeat::Api api(monitor);
@@ -75,6 +84,7 @@ int main(int argc, char** argv) {
 
     server.stop();
     monitor.stop();
+    timeout_pool.shutdown();
     std::cout << "stopped" << std::endl;
     return 0;
   } catch (const std::exception& error) {

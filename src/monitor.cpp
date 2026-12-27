@@ -91,8 +91,8 @@ AddResult Monitor::add_check(const std::string& id, std::int64_t period_sec,
   return AddResult::Ok;
 }
 
-int Monitor::collect_due_locked(TimePoint now) {
-  int count = 0;
+std::vector<std::string> Monitor::collect_due_locked(TimePoint now) {
+  std::vector<std::string> timed_out;
   for (auto& entry : checks_) {
     Check& check = entry.second;
     if (check.state == CheckState::Up && check.deadline && now >= *check.deadline) {
@@ -100,11 +100,11 @@ int Monitor::collect_due_locked(TimePoint now) {
       check.down_since = *check.deadline;
       check.deadline.reset();
       ++check.timeouts;
-      ++count;
+      timed_out.push_back(check.id);
     }
   }
-  if (count > 0) ++version_;
-  return count;
+  if (!timed_out.empty()) ++version_;
+  return timed_out;
 }
 
 bool Monitor::ping(const std::string& id) {
@@ -113,7 +113,9 @@ bool Monitor::ping(const std::string& id) {
   if (it == checks_.end()) return false;
 
   const TimePoint now = clock_();
-  collect_due_locked(now);
+  auto timed_out = collect_due_locked(now);
+  TimeoutHandler handler;
+  if (!timed_out.empty()) handler = timeout_handler_;
   Check& check = it->second;
   if (check.state == CheckState::Down) ++check.recoveries;
   check.state = CheckState::Up;
@@ -123,17 +125,38 @@ bool Monitor::ping(const std::string& id) {
   ++version_;
   lock.unlock();
   wakeup_.notify_all();
+  if (handler) {
+    for (const auto& timed_out_id : timed_out) {
+      try { handler(timed_out_id); } catch (...) {}
+    }
+  }
   return true;
 }
 
 int Monitor::tick_once() {
-  int timed_out = 0;
+  std::vector<std::string> timed_out;
+  TimeoutHandler handler;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     timed_out = collect_due_locked(clock_());
+    if (!timed_out.empty()) handler = timeout_handler_;
   }
-  if (timed_out > 0) wakeup_.notify_all();
-  return timed_out;
+  if (!timed_out.empty()) wakeup_.notify_all();
+  if (handler) {
+    for (const auto& timed_out_id : timed_out) {
+      try { handler(timed_out_id); } catch (...) {}
+    }
+  }
+  return static_cast<int>(timed_out.size());
+}
+
+void Monitor::set_timeout_handler(TimeoutHandler handler) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    timeout_handler_ = std::move(handler);
+    ++version_;
+  }
+  wakeup_.notify_all();
 }
 
 std::optional<CheckSnapshot> Monitor::snapshot(const std::string& id) {
@@ -168,7 +191,18 @@ void Monitor::run() {
   std::unique_lock<std::mutex> lock(mutex_);
   while (!stopping_) {
     const TimePoint now = clock_();
-    collect_due_locked(now);
+    auto timed_out = collect_due_locked(now);
+    if (!timed_out.empty()) {
+      TimeoutHandler handler = timeout_handler_;
+      lock.unlock();
+      if (handler) {
+        for (const auto& timed_out_id : timed_out) {
+          try { handler(timed_out_id); } catch (...) {}
+        }
+      }
+      lock.lock();
+      if (stopping_) break;
+    }
 
     std::optional<TimePoint> next_deadline;
     for (const auto& entry : checks_) {

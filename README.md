@@ -13,7 +13,8 @@
 - **定时线程**：用 `mutex + condition_variable::wait_until` 等到最早 deadline；`version_` 计数避免丢唤醒；不轮询扫表。
 - **线程安全**：所有检查项状态由一把锁保护；支持多线程并发 ping；`start()/stop()` 可优雅启停。
 - **HTTP/1.1 解析**：手写请求行、header、query string 和 Content-Length 解析；拒绝非法请求、chunked 和过大 header。
-- **可验证的测试**：**39 个 GoogleTest**，覆盖定时边界、状态变化、HTTP 解析、API 与真实 socket 集成测试；ASan + UBSan 全过。
+- **可验证的测试**：**50 个 GoogleTest**，覆盖定时边界、状态变化、线程池、超时回调、HTTP 解析、API 与真实 socket 集成测试；ASan + UBSan 全过。
+- **可观测性与扩展**：超时事件经 `ThreadPool` 异步回调；Prometheus 风格 `GET /metrics` 汇总状态数、超时与恢复次数。
 - **CI**：GitHub Actions（Ubuntu 24.04）自动编译并运行 `ctest`。
 
 ## 架构
@@ -24,12 +25,14 @@ flowchart LR
   E --> P[HTTP parser] --> A[Api routes]
   A --> M[Monitor 状态机<br/>mutex + condition_variable]
   M --> T[Timeout worker thread]
-  A -->|JSON status| E
+  M -->|timeout callback| P[ThreadPool · 4 workers]
+  A -->|JSON / metrics| E
 ```
 
 - `Monitor`：内存里的检查项注册表与状态机。
 - `http::Server`：Linux epoll 非阻塞 I/O，单事件循环；处理 keep-alive / 部分包 / 400。
-- `Api`：把 `GET /healthz`、检查项创建 / 查询和心跳路由接到 Monitor。
+- `Api`：把 `GET /healthz`、检查项创建 / 查询、心跳与 `GET /metrics` 接到 Monitor。
+- `ThreadPool`：固定 4 个 worker，`submit()` 返回 `std::future`，`shutdown()` 排空队列后回收线程；超时回调用它异步执行。
 
 ## 构建与测试（WSL2 / Ubuntu）
 
@@ -50,7 +53,7 @@ cmake --build build-asan -j
 ./build-asan/hb_tests --gtest_brief=1
 ```
 
-测试覆盖：12 个 Monitor 状态机测试、3 个多线程测试、8 个 HTTP 解析测试、2 个 query 测试、1 个响应测试、8 个 API 测试、5 个真实 socket 集成测试（共 **39** 个）。
+测试覆盖：16 个 Monitor 状态机 / 回调测试、3 个多线程测试、5 个 ThreadPool 测试、8 个 HTTP 解析测试、2 个 query 测试、1 个响应测试、10 个 API 测试、5 个真实 socket 集成测试（共 **50** 个）。
 
 ## 运行
 
@@ -71,6 +74,7 @@ curl http://127.0.0.1:8080/api/checks/backup
 | `GET` | `/api/checks` | 所有检查项 JSON |
 | `GET` | `/api/checks/<id>` | 单个检查项（含状态、最近心跳、deadline、timeouts/recoveries） |
 | `GET` / `POST` | `/ping/<id>` | 上报一次心跳 |
+| `GET` | `/metrics` | Prometheus 风格的 `text/plain` 指标（按状态计数、timeouts、recoveries） |
 
 状态 JSON 示例：
 
@@ -97,7 +101,9 @@ curl http://127.0.0.1:8080/api/checks/backup
 - **晚到心跳**：在锁内先调用 `collect_due_locked(now)`，所以即使 worker 还没跑，晚到 ping 也会产生一次 timeout + 一次 recovery。
 - **内存态**：重启会丢状态，适合单机演示/系统编程练习；不包含持久化、鉴权、TLS 或 chunked encoding。
 - **写路径简化**：响应在事件循环里用 `send + poll(POLLOUT)` 发完；优点是代码短，代价是慢客户端会阻塞事件循环，后续可以改成 EPOLLOUT / 输出队列。
-- **单线程 I/O**：`hb_server` 是一个 epoll 事件循环；调度与超时在独立 Monitor 线程里，锁内只做内存操作。
+- **单线程 I/O**：`hb_server` 是一个 epoll 事件循环；调度与超时在独立 Monitor 线程里，锁内只做内存操作。`ThreadPool` 只跑超时回调，不参与请求解析和响应写入。
+- **超时回调**：状态提交并解锁后才调用 handler；handler 抛异常不会影响状态机；设置 handler 也会 `++version_` 触发重算。
+- **线程池关闭**：`shutdown()` 先拒绝新任务，再排空已入队任务并 join 所有 worker；析构与显式调用都安全。
 
 ## 目录
 
@@ -105,6 +111,7 @@ curl http://127.0.0.1:8080/api/checks/backup
 include/heartbeat/monitor.hpp   心跳状态机 / timer thread
 include/heartbeat/http.hpp      HTTP parser / epoll server
 include/heartbeat/api.hpp       JSON API routes
+include/heartbeat/thread_pool.hpp  fixed-size worker pool
 src/                            implementation + main
 tests/                          GoogleTest: unit + real socket integration
 scripts/demo.sh                 curl demo: add → ping → wait → timeout → recovery

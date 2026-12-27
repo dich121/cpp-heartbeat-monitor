@@ -39,6 +39,7 @@ enum class AddResult { Ok, Duplicate, Invalid };
 class Monitor {
  public:
   using ClockFn = std::function<TimePoint()>;
+  using TimeoutHandler = std::function<void(const std::string&)>;
 
   explicit Monitor(ClockFn clock = [] { return Clock::now(); });
   ~Monitor();
@@ -60,6 +61,11 @@ class Monitor {
   // Synchronously evaluate all deadlines at the current clock (mainly tests).
   int tick_once();
 
+  // Optional hook, invoked synchronously AFTER the monitor lock is released for
+  // each check that transitions Up -> Down. A slow or throwing handler never
+  // blocks state changes.
+  void set_timeout_handler(TimeoutHandler handler);
+
   std::optional<CheckSnapshot> snapshot(const std::string& id);
   std::vector<CheckSnapshot> snapshots();
   std::size_t size() const;
@@ -78,7 +84,7 @@ class Monitor {
     std::uint64_t recoveries = 0;
   };
 
-  int collect_due_locked(TimePoint now);
+  std::vector<std::string> collect_due_locked(TimePoint now);
   void run();
 
   ClockFn clock_;
@@ -89,6 +95,7 @@ class Monitor {
   bool started_ = false;
   bool stopping_ = false;
   std::uint64_t version_ = 0;
+  TimeoutHandler timeout_handler_;
 };
 
 }  // namespace heartbeat

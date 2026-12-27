@@ -117,6 +117,33 @@ bool parse_optional_integer(const std::map<std::string, std::string>& query,
   return true;
 }
 
+std::string metrics_text(const std::vector<CheckSnapshot>& checks) {
+  std::size_t waiting = 0, up = 0, down = 0;
+  std::uint64_t timeouts = 0, recoveries = 0;
+  for (const auto& check : checks) {
+    switch (check.state) {
+      case CheckState::Waiting: ++waiting; break;
+      case CheckState::Up: ++up; break;
+      case CheckState::Down: ++down; break;
+    }
+    timeouts += check.timeouts;
+    recoveries += check.recoveries;
+  }
+  std::ostringstream out;
+  out << "# HELP heartbeat_checks Number of checks by state.\n"
+      << "# TYPE heartbeat_checks gauge\n"
+      << "heartbeat_checks{state=\"waiting\"} " << waiting << '\n'
+      << "heartbeat_checks{state=\"up\"} " << up << '\n'
+      << "heartbeat_checks{state=\"down\"} " << down << '\n'
+      << "# HELP heartbeat_timeouts_total Total timeout transitions.\n"
+      << "# TYPE heartbeat_timeouts_total counter\n"
+      << "heartbeat_timeouts_total " << timeouts << '\n'
+      << "# HELP heartbeat_recoveries_total Total timeout recoveries.\n"
+      << "# TYPE heartbeat_recoveries_total counter\n"
+      << "heartbeat_recoveries_total " << recoveries << '\n';
+  return out.str();
+}
+
 }  // namespace
 
 http::Response Api::handle(const http::Request& request) {
@@ -129,13 +156,24 @@ http::Response Api::handle(const http::Request& request) {
     return json_response(200, "{\"status\":\"ok\"}");
   }
 
+  if (path == "/metrics") {
+    if (method != "GET") return error_response(405, "method not allowed");
+    monitor_.tick_once();
+    http::Response response;
+    response.status = 200;
+    response.content_type = "text/plain; version=0.0.4; charset=utf-8";
+    response.body = metrics_text(monitor_.snapshots());
+    return response;
+  }
+
   if (path == "/") {
     if (method != "GET") return error_response(405, "method not allowed");
     return json_response(200,
         "{\"name\":\"cpp-heartbeat-monitor\",\"endpoints\":["
         "\"GET /healthz\","
         "\"POST /api/checks?id=NAME&period_sec=60&grace_sec=10\","
-        "\"GET /api/checks\",\"GET /api/checks/NAME\",\"GET|POST /ping/NAME\"]}");
+        "\"GET /api/checks\",\"GET /api/checks/NAME\",\"GET|POST /ping/NAME\","
+        "\"GET /metrics\"]}");
   }
 
   if (path == "/api/checks") {

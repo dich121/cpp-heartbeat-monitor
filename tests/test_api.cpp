@@ -118,4 +118,23 @@ TEST_F(ApiTest, RootListsEndpoints) {
   EXPECT_NE(response.body.find("/api/checks"), std::string::npos);
 }
 
+
+TEST_F(ApiTest, MetricsExposeStateAndCounters) {
+  ASSERT_EQ(monitor.add_check("backup", 5, 1), AddResult::Ok);
+  ASSERT_TRUE(monitor.ping("backup"));
+  now += 6s;
+  ASSERT_EQ(monitor.tick_once(), 1);
+  const auto response = api.handle(request("GET", "/metrics"));
+  EXPECT_EQ(response.status, 200);
+  EXPECT_NE(response.content_type.find("text/plain"), std::string::npos);
+  EXPECT_NE(response.body.find("heartbeat_checks{state=\"down\"} 1"), std::string::npos);
+  EXPECT_NE(response.body.find("heartbeat_timeouts_total 1"), std::string::npos);
+  EXPECT_EQ(api.handle(request("POST", "/metrics")).status, 405);
+}
+
+TEST_F(ApiTest, RootListsMetricsEndpoint) {
+  const auto response = api.handle(request("GET", "/"));
+  EXPECT_NE(response.body.find("/metrics"), std::string::npos);
+}
+
 }  // namespace

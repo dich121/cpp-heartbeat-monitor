@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <string>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -196,6 +197,60 @@ TEST(MonitorThreadTest, StopIsIdempotent) {
   monitor.stop();
   monitor.stop();
   SUCCEED();
+}
+
+
+TEST_F(MonitorTest, TimeoutHandlerReceivesIdAfterLockIsReleased) {
+  ASSERT_EQ(monitor.add_check("backup", 5, 2), AddResult::Ok);
+  ASSERT_TRUE(monitor.ping("backup"));
+  std::vector<std::string> seen;
+  monitor.set_timeout_handler([&](const std::string& id) {
+    seen.push_back(id);
+    auto snapshot = monitor.snapshot(id);  // would deadlock if callback held the monitor lock
+    EXPECT_TRUE(snapshot.has_value());
+    if (snapshot) {
+      EXPECT_EQ(snapshot->state, CheckState::Down);
+    }
+  });
+  now += 7s;
+  EXPECT_EQ(monitor.tick_once(), 1);
+  ASSERT_EQ(seen.size(), 1u);
+  EXPECT_EQ(seen[0], "backup");
+  EXPECT_EQ(monitor.tick_once(), 0);
+  EXPECT_EQ(seen.size(), 1u);
+}
+
+TEST_F(MonitorTest, LatePingNotifiesTimeoutBeforeRecovery) {
+  ASSERT_EQ(monitor.add_check("backup", 5, 2), AddResult::Ok);
+  ASSERT_TRUE(monitor.ping("backup"));
+  std::vector<std::string> seen;
+  monitor.set_timeout_handler([&](const std::string& id) { seen.push_back(id); });
+  now += 7s;
+  ASSERT_TRUE(monitor.ping("backup"));
+  ASSERT_EQ(seen.size(), 1u);
+  EXPECT_EQ(seen[0], "backup");
+  const auto snapshot = monitor.snapshot("backup");
+  ASSERT_TRUE(snapshot.has_value());
+  EXPECT_EQ(snapshot->state, CheckState::Up);
+  EXPECT_EQ(snapshot->timeouts, 1u);
+  EXPECT_EQ(snapshot->recoveries, 1u);
+}
+
+TEST_F(MonitorTest, ThrowingTimeoutHandlerDoesNotBlockStateChanges) {
+  ASSERT_EQ(monitor.add_check("backup", 5, 0), AddResult::Ok);
+  monitor.ping("backup");
+  monitor.set_timeout_handler([](const std::string&) { throw std::runtime_error("log failed"); });
+  now += 5s;
+  EXPECT_EQ(monitor.tick_once(), 1);
+  EXPECT_EQ(monitor.snapshot("backup")->state, CheckState::Down);
+}
+
+TEST_F(MonitorTest, TickWithoutHandlerStillTimesOut) {
+  ASSERT_EQ(monitor.add_check("backup", 1, 0), AddResult::Ok);
+  monitor.ping("backup");
+  now += 1s;
+  EXPECT_EQ(monitor.tick_once(), 1);
+  EXPECT_EQ(monitor.snapshot("backup")->state, CheckState::Down);
 }
 
 }  // namespace
