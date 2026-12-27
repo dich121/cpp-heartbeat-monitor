@@ -1,5 +1,7 @@
 # cpp-heartbeat-monitor
 
+[![ci](https://github.com/dich121/cpp-heartbeat-monitor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dich121/cpp-heartbeat-monitor/actions/workflows/ci.yml)
+
 用 **C++17 + Linux epoll** 实现的定时任务心跳监控服务：任务通过 HTTP 上报心跳，超过「周期 + 宽限期」未上报就自动变为故障状态，再次上报则恢复。
 
 这是独立的 C++ 系统编程项目，也是 [healthchecks-replica](https://github.com/dich121/healthchecks-replica)（Django 版）的 C++ 侧兄弟项目：不重复做 Web 后台和邮件，而是把 **非阻塞网络、定时调度、状态机与并发安全** 做到可测、可压。
