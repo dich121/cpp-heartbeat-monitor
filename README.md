@@ -93,6 +93,12 @@ curl http://127.0.0.1:8080/api/checks/backup
 | `GET /healthz` | `-t4 -c100 -d5s` | ~14.3 万 req/s | 1.68 ms |
 | `GET /api/checks/bench`（含 tick + JSON） | `-t4 -c50 -d3s` | ~9.5 万–13.2 万 req/s | 1.16–1.66 ms |
 
+### 更长持续时间和不同任务数（2026-12-29 补测）
+
+- `wrk -t4 -c100 -d20s --latency /healthz`：131,635 req/s，P99 1.27 ms。
+- 单一 `bench` 检查项、`wrk -t4 -c50 -d3s` 查 `/api/checks/bench` 时，总检查项数为 **1 / 1,000 / 10,000** 的结果分别为 **135,456 / 71,783 / 22,218 req/s**，P99 **0.73 / 1.31 / 4.03 ms**。全部 `period_sec=3600`、`grace_sec=0`；任务数用现有的 `POST /api/checks` 创建。
+- 仍是 WSL2 本机回环、单次运行，任务数增加时 `/api/checks/bench` 的 snapshot 需复制更多状态；该数据只作容量回归参考。
+
 ## 设计取舍
 
 - **deadline 用 `last_ping + period_sec + grace_sec` 计算**；`deadline` 是绝对时间点，worker 用 `wait_until` 等到最近一个 deadline。
